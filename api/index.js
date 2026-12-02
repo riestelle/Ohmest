@@ -302,6 +302,18 @@ const median = a => { if (!a.length) return 0; const s = [...a].sort((x, y) => x
 const given = (q, g) => !g ? '—' : q.type === 'num' ? (att(q, g) ? String(g.v).trim() + (g.u ? ' ' + g.u : '') : '—') : (g.s >= 0 ? L(g.s) : '—');
 const kTxt = (q, k) => q.type === 'num' ? (k.f ? 'formula: ' + k.f : (k.v || []).join(' / ')) + (k.u ? ' ' + k.u : '') : (k.a != null ? L(k.a) + ') ' + q.c[k.a] : '');
 
+/* device label from the browser's user-agent (shown to the professor) */
+function devLabel(d) {
+  const ua = String((d && d.ua) || ''); if (!ua) return '';
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows PC' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /CrOS/.test(ua) ? 'Chromebook' : /Linux/.test(ua) ? 'Linux' : 'Device';
+  const br = /Edg\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /OPR\/|Opera/.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /CriOS/.test(ua) ? 'Chrome' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  const tablet = /iPad/.test(ua) || (/Android/.test(ua) && !/Mobile/.test(ua));
+  const phone = !tablet && /iPhone|Mobile/.test(ua);
+  const icon = (phone || tablet) ? '📱' : '💻';
+  return icon + ' ' + os + (br ? ' · ' + br : '');
+}
+const devInfo = d => (d && d.ua) ? { label: devLabel(d), scr: str(d.scr, 15), ua: str(d.ua, 180) } : null;
+
 function analyze(ex, K, atts) {
   const o = opt(ex), Q = ex.questions, N = Q.length, now = Date.now();
   const A = atts.map(a => ({
@@ -401,7 +413,7 @@ function analyze(ex, K, atts) {
       name: a.name, sid: a.sid, status: a.status, prog: a.cur < a.order.length ? (a.cur + 1) + '/' + N : 'follow-up',
       score: sc, of: tot, pct: tot ? Math.round(sc / tot * 100) / 100 : 0,
       leaves: a.leaves || 0, away: Math.round((a.away || 0) / 1000), receipt: rc(a), started: a.started, finished: a.finished || 0, seed: a.seed,
-      review: a.review || '', ev: a.ev || [], rows: x.rows, flags, pts, risk: pts >= 6 ? 'High' : pts >= 3 ? 'Medium' : 'Low',
+      device: a.dev || null, tries: a.tries || 1, devSwitched: !!a.devSwitched, review: a.review || '', ev: a.ev || [], rows: x.rows, flags, pts, risk: pts >= 6 ? 'High' : pts >= 3 ? 'Medium' : 'Low',
       rep: Object.keys(a.rep || {}).map(k => +k + 1),
       pen: Object.entries(a.pen || {}).map(([q, v]) => ({ n: +q + 1, pct: v.pct, d: Math.round(v.d / 1000) })), bank: Math.round((a.bank || 0) / 1000),
       fu: (a.fu || []).map(qi => ({ n: qi + 1, ok: !!(a.fans && a.fans[qi] && a.fans[qi].s === (K[qi] || {}).fa) })),
@@ -689,6 +701,16 @@ async function run(b, ip) {
       await r.set(aKey(ex.id, a.sid), a); await r.srem('ad:' + ex.id, norm(a.sid));
       return { ok: 1 };
     }
+    case 'grant': {   // professor gives this student one more attempt (they start fresh, in any state)
+      const ex = await ownEx(b, await needUser(b));
+      const a = await r.get(aKey(ex.id, b.sid));
+      if (!a) throw err('Student not found');
+      a.extra = (a.extra || 0) + 1;     // raises their attempt ceiling by one
+      a.regrant = true;                 // their next start begins a fresh attempt, whatever state they are in now
+      a.ev.push({ t: Date.now(), k: 'granted', d: 'Professor gave another attempt' });
+      await r.set(aKey(ex.id, a.sid), a); await r.srem('ad:' + ex.id, norm(a.sid));
+      return { ok: 1 };
+    }
     case 'restore': {   // the professor accepts the student's reason: the forfeited question counts again
       const ex = await ownEx(b, await needUser(b));
       const a = await r.get(aKey(ex.id, b.sid));
@@ -770,30 +792,50 @@ async function run(b, ip) {
       if (!name || !sid) throw err('Enter your name and student ID');
       if (ex.school !== String(b.code || '').toUpperCase()) throw err('This exam belongs to a different school', 403);
       let a = await r.get(aKey(ex.id, sid));
+      const MAX_TRIES = 2;   // one normal attempt + one retry if they run into trouble
+      const checkEntry = () => {
+        if (!isOpen(ex)) throw err('The exam is not open');
+        const pin = opt(ex).pin;   // optional exam code, given out in the room
+        if (pin && norm(b.pin) !== norm(pin)) throw err('Enter the exam code your professor gave you.', 403);
+        const rs = opt(ex).roster;
+        if (rs.length && !rs.includes(norm(sid))) throw err('Your ID is not on the class list');
+      };
+      const makeFresh = (tries, prevDev, extra) => {
+        const seed = crypto.randomBytes(6).toString('hex');
+        const n = {
+          eid: ex.id, name, sid, token: crypto.randomBytes(16).toString('hex'), seed, cur: 0, qStart: Date.now(), started: Date.now(),
+          order: opt(ex).shuffleQ ? perm(ex.questions.length, seed + '|o') : [...ex.questions.keys()],
+          ans: {}, fu: [], fans: {}, fuSet: false, work: {}, ev: [], leaves: 0, away: 0, awayAt: 0, review: '', status: 'in_progress', dev: devInfo(b.dev), tries, extra: extra || 0,
+        };
+        if (tries > 1) { n.ev.push({ t: Date.now(), k: 'retry', d: 'Attempt ' + tries }); if (prevDev && n.dev && n.dev.label !== prevDev) n.devSwitched = true; }
+        return n;
+      };
       if (a) {
-        if (a.token !== b.token) throw err(a.status === 'in_progress' ? 'This ID already started the exam on another device. Ask your professor to reset it.' : 'This ID has already submitted the exam. If that is a mistake, ask your professor to reset it.', 403);
-        if (a.status === 'in_progress') {
+        const tries = a.tries || 1, extra = a.extra || 0, ceiling = MAX_TRIES + extra;
+        if (a.regrant) {                                // professor gave another attempt: start fresh
+          checkEntry();
+          a = makeFresh(tries + 1, a.dev ? a.dev.label : null, extra);
+        } else if (a.token === b.token && a.status === 'in_progress') {
           await adv(a, ex);
           if (a.status === 'in_progress') {
             closeAway(a, ex, Date.now());
             if (a.status === 'in_progress') {
               a.ev.push({ t: Date.now(), k: 'resumed', qi: items(a)[a.cur].qi });
-              if (opt(ex).rule !== 'away') { a.leaves++; lockIf(a, ex); }   // under the time-away rule a reload is logged but never counts against the student
+              if (b.dev && b.dev.ua && a.dev && devLabel(b.dev) !== a.dev.label) { a.devSwitched = true; a.ev.push({ t: Date.now(), k: 'devswitch', d: devLabel(b.dev) }); }
+              if (opt(ex).rule !== 'away') { a.leaves++; lockIf(a, ex); }   // under the time-away rule a reload is logged but never counts
             }
           }
+        } else if ((a.status === 'locked' || (a.status === 'in_progress' && a.token !== b.token)) && tries < ceiling) {
+          checkEntry();                                 // trouble recovery: hand them a fresh attempt
+          a = makeFresh(tries + 1, a.dev ? a.dev.label : null, extra);
+        } else if (a.token === b.token) {
+          /* same device, already finished — just show their result */
+        } else {
+          throw err(tries >= ceiling ? 'You have used all your attempts. Ask your professor to give you another.' : 'This ID has already submitted the exam. If that is a mistake, ask your professor to reset it.', 403);
         }
       } else {
-        if (!isOpen(ex)) throw err('The exam is not open');
-        const pin = opt(ex).pin;   // optional exam code, given out in the room: stops someone typing a classmate's ID from home
-        if (pin && norm(b.pin) !== norm(pin)) throw err('Enter the exam code your professor gave you.', 403);
-        const rs = opt(ex).roster;
-        if (rs.length && !rs.includes(norm(sid))) throw err('Your ID is not on the class list');
-        const seed = crypto.randomBytes(6).toString('hex');
-        a = {
-          eid: ex.id, name, sid, token: crypto.randomBytes(16).toString('hex'), seed, cur: 0, qStart: Date.now(), started: Date.now(),
-          order: opt(ex).shuffleQ ? perm(ex.questions.length, seed + '|o') : [...ex.questions.keys()],
-          ans: {}, fu: [], fans: {}, fuSet: false, work: {}, ev: [], leaves: 0, away: 0, awayAt: 0, review: '', status: 'in_progress',
-        };
+        checkEntry();
+        a = makeFresh(1, null, 0);
         await r.sadd('as:' + ex.id, norm(sid));
       }
       await put(a, ex);

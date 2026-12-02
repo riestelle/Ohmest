@@ -68,7 +68,7 @@ async function begin() {
   const fsP = S.info.s.fsTrack ? tryFs() : Promise.resolve(false);     // must be requested inside the click
   const prev = savedAtt();
   try {
-    const j = await api('start', { eid: EID, code: S.code, name: S.name, sid: S.sid, token: prev ? prev.token : undefined, pin: $('pin') ? $('pin').value : '' });
+    const j = await api('start', { eid: EID, code: S.code, name: S.name, sid: S.sid, token: prev ? prev.token : undefined, pin: $('pin') ? $('pin').value : '', dev: { ua: navigator.userAgent, scr: (screen.width + 'x' + screen.height), touch: navigator.maxTouchPoints || 0 } });
     S.token = j.token;
     saveAttempt(EID, j.token);
     const ok = await fsP;

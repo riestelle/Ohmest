@@ -26,6 +26,31 @@
 .pod-empty{position:relative;color:#9aa3b2;text-align:center;font-size:13px;padding:6px 0 2px}
 @media(max-width:560px){.pod{gap:7px}.pod .seat{width:32%}.pod .king .ava{width:72px;height:72px}.pod .rh .ava,.pod .lh .ava{width:56px;height:56px}.pod .nm{font-size:12px}}
 </style>
+<style>
+/* ---- live "In progress" tab ---- */
+.livedot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#1fb866;margin-right:7px;vertical-align:middle;animation:livepulse 1.6s infinite}
+@keyframes livepulse{0%{box-shadow:0 0 0 0 rgba(31,184,102,.5)}70%{box-shadow:0 0 0 8px rgba(31,184,102,0)}100%{box-shadow:0 0 0 0 rgba(31,184,102,0)}}
+.livecard{border-left:3px solid #1fb866}
+.livemeta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.lchip{display:inline-block;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid #dfe3ea;background:#f1f3f7;color:#3a4150}
+.lchip.warnchip{background:#fbe3e3;border-color:#f1c2c2;color:#b1241f}
+/* ---- printable final results ---- */
+#printarea{display:none}
+@media print{
+  body > *:not(#printarea){display:none !important}
+  #printarea{display:block !important;color:#000;font:13px Inter,Arial,sans-serif}
+  #printarea h1{font-size:20px;margin:0 0 3px}
+  #printarea .psub{color:#333;font-size:12px;margin:0 0 4px}
+  #printarea table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px}
+  #printarea th,#printarea td{border:1px solid #bbb;padding:5px 8px;text-align:left}
+  #printarea th{background:#eee}
+  #printarea tbody tr:nth-child(odd){background:#fafafa}
+  #printarea .pf{margin-top:14px;color:#666;font-size:11px}
+  #printarea .final{border:1.5px solid #1a7f4b;color:#1a7f4b;font-weight:700;font-size:11px;padding:2px 8px;border-radius:4px}
+  #printarea .prelim{border:1.5px solid #b1241f;color:#b1241f;font-weight:700;font-size:11px;padding:2px 8px;border-radius:4px}
+  @page{margin:16mm}
+}
+</style>
 </head><body>
 <div id="hdr"></div>
 <main class="wrap ed"><div id="app"><p class="mu">Loading…</p></div></main>
@@ -47,7 +72,7 @@ const fromSrv = (q, k = {}) => ({
   fu: q.fu ? { q: q.fu.q, c: [...q.fu.c], a: k.fa || 0, t: q.fu.t } : null,
   img: q.img || '', imgAlt: q.imgAlt || '',
 });
-const evn = e => ({ unlocked: 'Professor unlocked the exam', forfeit: 'Question forfeited (away too long)', restored: 'Professor restored the question', tab_hidden: 'Switched tab / app', window_blur: 'Window lost focus', fullscreen_exit: 'Exited fullscreen', back: 'Returned after ' + Math.round((e.d || 0) / 1000) + 's', resumed: 'Reloaded the page', paste: 'Tried to copy/paste', keys: 'Blocked shortcut', flag: 'Flagged the question as unclear', nofs: 'Fullscreen not available on this device' }[e.k] || e.k) + (e.qi != null && e.k !== 'back' ? ' (Q' + (e.qi + 1) + ')' : '');
+const evn = e => ({ unlocked: 'Professor unlocked the exam', forfeit: 'Question forfeited (away too long)', restored: 'Professor restored the question', tab_hidden: 'Switched tab / app', window_blur: 'Window lost focus', fullscreen_exit: 'Exited fullscreen', back: 'Returned after ' + Math.round((e.d || 0) / 1000) + 's', resumed: 'Reloaded the page', paste: 'Tried to copy/paste', keys: 'Blocked shortcut', flag: 'Flagged the question as unclear', nofs: 'Fullscreen not available on this device', retry: 'Started a retry — ' + (e.d || ''), devswitch: 'Device changed — now ' + (e.d || ''), granted: 'Professor gave another attempt' }[e.k] || e.k) + (e.qi != null && e.k !== 'back' ? ' (Q' + (e.qi + 1) + ')' : '');
 const fmt = x => String(+Number(x).toPrecision(6));
 const fill = (s, vars) => String(s).replace(/\{(\w+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? fmt(vars[k]) : m));
 const varTxt = v => Object.entries(v || {}).map(([k, x]) => k + ' = ' + x).join(', ');
@@ -63,7 +88,7 @@ async function profInit() {
     try { SCH = (await api('me')).school; } catch (e) { /* header only */ }
     chrome({ nav: [['Dashboard', 'prof.html', 'd'], ['Exam editor', '#', 'e']], active: 'e', who: { name: (JSON.parse(ls.get('oh_me') || '{}').user || {}).name || 'Professor', sub: SCH ? SCH.name : '' }, logout: 'index.html' });
     tab = 'q'; dirty = !(cfg && cfg.questions.length);
-    const h = location.hash.slice(1); if (h === 'r' || h === 's') return setTab(h);
+    const h = location.hash.slice(1); if (h === 'r' || h === 's' || h === 'p') return setTab(h);
     renderProf();
   } catch (e) {
     if (!profFail(e)) app.innerHTML = '<div class="alert err">' + esc(e.message) + ' <a href="prof.html">Back to dashboard</a></div>';
@@ -77,21 +102,21 @@ function addQ() { qs.push(blank()); touch(); const el = $('q' + (qs.length - 1))
 function renderProf() {
   const st = cfg?.status === 'open', n = cfg?.questions.length || 0;
   const T = (k, ic, t, ct) => `<button class="et ${tab === k ? 'on' : ''}" onclick="setTab('${k}')" type="button"><span class="ms">${ic}</span> ${t}${ct != null ? ' <span class="ct">' + ct + '</span>' : ''}</button>`;
-  const body = tab === 'q' ? profQ() : tab === 's' ? profS() : profR();
+  const body = tab === 'q' ? profQ() : tab === 's' ? profS() : tab === 'p' ? profLive() : profR();
   app.innerHTML = `<div class="ebar"><div class="row">
  <a class="btn ghost sm" href="prof.html" title="Back to dashboard"><span class="ms">arrow_back</span></a>
  <input id="ttl" class="ttl" value="${esc(title)}" placeholder="Exam title" aria-label="Exam title" ${st ? 'disabled' : ''}>
  <span class="badge ${st ? 'open' : ''}">${st ? 'OPEN' : n ? 'CLOSED' : 'DRAFT'}</span><span class="mu" id="dirty">${dirtyTxt()}</span><span style="flex:1"></span>
  <button id="sv" onclick="saveExam()" ${st ? 'disabled' : ''} type="button"><span class="ms">save</span>Save</button>
  <button class="${st ? 'd' : 'g'}" onclick="setStatus(${st ? 0 : 1})" type="button"><span class="ms">${st ? 'lock' : 'play_arrow'}</span>${st ? 'Close exam' : 'Open to students'}</button></div>
- <div class="etabs">${T('q', 'quiz', 'Questions', qs.length)}${T('s', 'tune', 'Settings')}${T('r', 'insights', 'Results', tab === 'r' ? atts.length : null)}</div><div id="msg" class="mu"></div></div>`
-    + (tab === 'r' ? body : `${st && tab === 's' ? visLive() : ''}<fieldset ${st ? 'disabled' : ''} style="border:0;padding:0;margin:0;min-width:0">${st ? '<div class="warn"><b>This exam is open</b>, so questions and settings are locked. Click “Close exam” to edit them.</div>' : ''}${body}</fieldset>`);
+ <div class="etabs">${T('q', 'quiz', 'Questions', qs.length)}${T('s', 'tune', 'Settings')}${T('r', 'insights', 'Results', tab === 'r' ? atts.length : null)}${T('p', 'sensors', 'In progress', atts.filter(a => a.status === 'in_progress').length || null)}</div><div id="msg" class="mu"></div></div>`
+    + ((tab === 'r' || tab === 'p') ? body : `${st && tab === 's' ? visLive() : ''}<fieldset ${st ? 'disabled' : ''} style="border:0;padding:0;margin:0;min-width:0">${st ? '<div class="warn"><b>This exam is open</b>, so questions and settings are locked. Click “Close exam” to edit them.</div>' : ''}${body}</fieldset>`);
 }
 async function setTab(t) {
   tab = t; clearInterval(poll); window.scrollTo(0, 0);
-  if (t === 'r') {
+  if (t === 'r' || t === 'p') {
     await loadRes();
-    poll = setInterval(async () => { if (document.hidden) return; await loadRes(); const a = document.activeElement; if (tab === 'r' && !(a && (a.id === 'an' || a.tagName === 'INPUT')) && !document.querySelector('details[open]')) renderProf(); }, 30000);
+    poll = setInterval(async () => { if (document.hidden) return; await loadRes(); const a = document.activeElement; if ((tab === 'r' || tab === 'p') && !(a && (a.id === 'an' || a.tagName === 'INPUT')) && !document.querySelector('details[open]')) renderProf(); }, t === 'p' ? 15000 : 30000);
   }
   renderProf();
 }
@@ -321,6 +346,45 @@ function podium(top) {
   const seat = (a, cls, title, rank) => a ? `<div class="seat ${cls}">${cls === 'king' ? '<div class="crown">👑</div>' : ''}<div class="ti">${title}</div>${face}<div class="nm">${esc(a.name)}</div><div class="sc">${a.score}/${a.of}</div><div class="base">${rank}</div></div>` : '';
   return `<div class="pod-wrap"><div class="pod-title">🥷 Clan <span>Leaderboard</span></div><div class="pod">${seat(top[2], 'lh', 'Left Hand', 3)}${seat(top[0], 'king', 'King', 1)}${seat(top[1], 'rh', 'Right Hand', 2)}</div></div>`;
 }
+function printResults() {
+  if (!cfg) return;
+  const done = atts.filter(a => a.status !== 'in_progress');
+  const ranked = [...atts].sort((a, b) => b.score - a.score || b.pct - a.pct || (a.name || '').localeCompare(b.name || ''));
+  const avg = done.length ? Math.round(done.reduce((s, a) => s + a.pct, 0) / done.length * 100) : 0;
+  const when = new Date().toLocaleString(), final = cfg.status !== 'open';
+  let rank = 0;
+  const rows = ranked.map(a => {
+    const fin = a.status !== 'in_progress'; if (fin) rank++;
+    return `<tr><td>${fin ? rank : '—'}</td><td>${esc(a.name)}</td><td>${esc(a.sid)}</td><td>${fin ? a.score + '/' + a.of : 'In progress'}</td><td>${fin ? Math.round(a.pct * 100) + '%' : '—'}</td><td>${a.tries > 1 ? 'Attempt ' + a.tries : ''}</td></tr>`;
+  }).join('');
+  const html = `<h1>${esc(title || 'Exam')} — Results</h1>`
+    + `<div class="psub">${esc((SCH && SCH.name) || '')} · Printed ${esc(when)} · <span class="${final ? 'final' : 'prelim'}">${final ? 'FINAL RESULTS' : 'PRELIMINARY — EXAM STILL OPEN'}</span></div>`
+    + `<div class="psub">${atts.length} student(s) · ${done.length} finished · class average ${avg}%</div>`
+    + `<table><thead><tr><th>Rank</th><th>Student</th><th>ID</th><th>Score</th><th>%</th><th>Notes</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No attempts.</td></tr>'}</tbody></table>`
+    + `<div class="pf">Generated by Ohmest · ${esc(title || 'Exam')} · ${esc(when)}</div>`;
+  let pa = document.getElementById('printarea');
+  if (!pa) { pa = document.createElement('div'); pa.id = 'printarea'; document.body.appendChild(pa); }
+  pa.innerHTML = html;
+  window.print();
+}
+function profLive() {
+  if (!cfg) return '<div class="card"><p class="mu" style="margin:0">Save the exam with at least one question first.</p></div>';
+  const live = atts.filter(a => a.status === 'in_progress').sort((a, b) => (a.started || 0) - (b.started || 0));
+  const head = `<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin:0"><b><span class="livedot"></span>${live.length} answering now</b><button class="g s" onclick="setTab('p')">Refresh</button></div><p class="mu" style="margin:6px 0 0">Live view of students taking the exam right now — updates every 15 s.</p></div>`;
+  if (!live.length) return head + '<div class="card"><p class="mu" style="margin:0">Nobody is taking the exam right now.</p></div>';
+  const chip = (t, warn) => `<span class="lchip${warn ? ' warnchip' : ''}">${t}</span>`;
+  const cards = live.map(a => {
+    const sid = esc(a.sid), mins = a.started ? Math.max(0, Math.round((Date.now() - a.started) / 60000)) : 0, bits = [];
+    if (a.device) bits.push(chip(esc(a.device.label)));
+    bits.push(chip(mins + ' min in'));
+    if (a.leaves) bits.push(chip(a.leaves + '× left tab', true));
+    if (a.away) bits.push(chip(a.away + 's away'));
+    if (a.tries > 1) bits.push(chip('🔁 Attempt ' + a.tries, true));
+    if (a.devSwitched) bits.push(chip('⚠ Device changed', true));
+    return `<div class="card livecard"><div class="row" style="justify-content:space-between;align-items:center;margin:0"><div><b>${esc(a.name)}</b> <span class="mu">${sid}</span></div><div style="display:flex;align-items:center;gap:10px"><span class="mu">Q ${esc(a.prog)}</span><button class="g s" data-act="grant" data-sid="${sid}" title="Give this student another attempt">+1 attempt</button></div></div><div class="livemeta">${bits.join('')}</div></div>`;
+  }).join('');
+  return head + cards;
+}
 function profR() {
   if (!cfg) return '<div class="card"><p class="mu" style="margin:0">Save the exam with at least one question first.</p></div>';
   const n = cfg.questions.length, done = atts.filter(a => a.status !== 'in_progress'), hi = atts.filter(a => a.risk === 'High'), me = atts.filter(a => a.risk === 'Medium');
@@ -329,14 +393,14 @@ function profR() {
   const rows = [...atts].sort((a, b) => b.pts - a.pts || (a.name || '').localeCompare(b.name || '')).map(a => {
     const sid = esc(a.sid);
     const det = open.has(a.sid) ? `<tr><td colspan="8" style="white-space:normal;background:var(--bg)">${detail(a)}</td></tr>` : '';
-    return `<tr><td data-act="tg" data-sid="${sid}" style="cursor:pointer"><b>${esc(a.name)}</b><br><span class="mu">${sid}</span></td><td>${a.status === 'in_progress' ? 'In progress ' + esc(a.prog) : a.status === 'locked' ? '<span class="bad">Locked</span>' : 'Done'}</td><td>${a.score}/${a.of}</td><td><span class="risk r-${a.risk}">${a.risk}</span>${a.review ? '<br><span class="mu">' + (a.review === 'cleared' ? 'Cleared' : 'Needs oral check') + '</span>' : ''}</td><td class="${a.leaves ? 'bad' : ''}">${a.leaves}×</td><td>${a.away}s</td><td>${a.workReq.length ? a.work.length + '/' + a.workReq.length : '—'}</td><td>${a.status === 'locked' ? `<button class="g s" data-act="unlock" data-sid="${sid}" title="Let this student continue with their answers kept">Unlock</button> ` : ''}<button class="d" data-act="reset" data-sid="${sid}" title="Delete the attempt so the student starts over">Reset</button></td></tr>${det}`;
+    return `<tr><td data-act="tg" data-sid="${sid}" style="cursor:pointer"><b>${esc(a.name)}</b><br><span class="mu">${sid}</span>${(a.device || a.tries > 1 || a.devSwitched) ? '<br><span class="mu" style="font-size:12px">' + (a.device ? esc(a.device.label) : '') + (a.tries > 1 ? (a.device ? ' · ' : '') + '🔁 Attempt ' + a.tries : '') + (a.devSwitched ? ' · ⚠ device changed' : '') + '</span>' : ''}</td><td>${a.status === 'in_progress' ? 'In progress ' + esc(a.prog) : a.status === 'locked' ? '<span class="bad">Locked</span>' : 'Done'}</td><td>${a.score}/${a.of}</td><td><span class="risk r-${a.risk}">${a.risk}</span>${a.review ? '<br><span class="mu">' + (a.review === 'cleared' ? 'Cleared' : 'Needs oral check') + '</span>' : ''}</td><td class="${a.leaves ? 'bad' : ''}">${a.leaves}×</td><td>${a.away}s</td><td>${a.workReq.length ? a.work.length + '/' + a.workReq.length : '—'}</td><td>${a.status === 'locked' ? `<button class="g s" data-act="unlock" data-sid="${sid}" title="Let this student continue with their answers kept">Unlock</button> ` : ''}<button class="g s" data-act="grant" data-sid="${sid}" title="Let this student start the exam fresh one more time">+1 attempt</button> <button class="d" data-act="reset" data-sid="${sid}" title="Delete the attempt so the student starts over">Reset</button></td></tr>${det}`;
   }).join('');
   const rq = qstat.filter(q => q.rep > 0);
   const repCard = rq.length ? `<div class="card" style="border-color:var(--bad,#c0392b)"><b>⚑ Students reported unclear questions</b><div class="mu" style="margin:4px 0 8px">Check the wording or the key. If it is wrong, tell everyone with the announcement box above, then fix scores by hand or after the exam.</div>${rq.map(q => `<div style="margin:6px 0"><b>Q${q.n}</b> · ${q.rep} student${q.rep === 1 ? '' : 's'} (${esc(q.repBy.join(', '))})<div class="mu">${esc(q.q.length > 140 ? q.q.slice(0, 140) + '…' : q.q)}</div></div>`).join('')}</div>` : '';
   const items = qstat.map(q => `<tr><td>Q${q.n}</td><td style="white-space:normal;min-width:200px">${esc(q.q)}${q.rand ? ' <span class="mu">(random numbers)</span>' : ''}</td><td style="white-space:normal">${esc(q.key)}</td><td>${q.pct == null ? '' : Math.round(q.pct * 100) + '%'}</td><td>${q.avg == null ? '' : Math.round(q.avg / 100) / 10 + 's'}</td><td>${q.t}s</td><td class="${q.rep ? 'bad' : ''}">${q.rep || ''}</td></tr>`).join('');
   return `${podium(top)}<div class="card"><label class="mu">Announcement to students taking the exam now</label><input id="an" placeholder="e.g. Q5 has a typo, ignore it"><div class="row"><button onclick="sendAnn()">Send</button><button class="g" onclick="sendAnn(1)">Clear</button></div></div>
  ${repCard}
- <div class="row"><button onclick="exportX()">Download Excel (.xlsx)</button><button class="g" onclick="setTab('r')">Refresh</button>${SET.sheetUrl ? '<button class="g" onclick="pushNow(this)">Send to Google Sheet</button>' : ''}<button class="d" data-act="clear">Clear all attempts</button></div>
+ <div class="row"><button onclick="exportX()">Download Excel (.xlsx)</button><button class="g" onclick="setTab('r')">Refresh</button>${cfg.status !== 'open' ? '<button class="g" onclick="printResults()"><span class="ms">print</span>Print / Save PDF</button>' : ''}${SET.sheetUrl ? '<button class="g" onclick="pushNow(this)">Send to Google Sheet</button>' : ''}<button class="d" data-act="clear">Clear all attempts</button></div>
  <div class="row mu" style="margin:10px 0"><span>${atts.length} attempt(s)</span><span>· ${done.length} finished</span><span>· class average ${avg}%</span><span>· <b class="${hi.length ? 'bad' : ''}">${hi.length} high</b> / ${me.length} medium risk</span></div>
  <p class="mu">Updates every 30 s. Tap a name for details. Risk is a hint to look closer (a person decides), built from tab switching, answer speed, similarity to other students, follow-up and work-photo checks.</p>
  <div class="card scroll"><table><tr><th>Student</th><th>Status</th><th>Score</th><th>Risk</th><th>Left</th><th>Away</th><th>Work</th><th></th></tr>${rows || '<tr><td colspan="8" class="mu">No attempts yet.</td></tr>'}</table></div>
@@ -356,7 +420,7 @@ function detail(a) {
     }).join('');
   }
   const log = a.ev.map(e => new Date(e.t).toLocaleTimeString() + ' · ' + esc(evn(e))).join('<br>') || 'No events';
-  return `<div class="row" style="margin-bottom:6px"><b>Flags</b> <span class="risk r-${a.risk}">${a.risk}</span><span class="mu">· seed ${esc(a.seed)} · receipt ${esc(a.receipt)}</span></div>${fl}${rp}${fu}
+  return `<div class="row" style="margin-bottom:6px"><b>Flags</b> <span class="risk r-${a.risk}">${a.risk}</span><span class="mu">${a.device ? '· ' + esc(a.device.label) + (a.device.scr ? ' · screen ' + esc(a.device.scr) : '') + ' ' : ''}· seed ${esc(a.seed)} · receipt ${esc(a.receipt)}</span></div>${fl}${rp}${fu}
  <div class="row" style="margin:8px 0"><button class="g s" data-act="rev" data-v="cleared" data-sid="${sid}">Mark cleared</button><button class="g s" data-act="rev" data-v="oral" data-sid="${sid}">Needs oral check</button><button class="g s" data-act="rev" data-v="" data-sid="${sid}">Clear mark</button></div>
  <div class="scroll"><table><tr><th>Q</th><th>Their numbers</th><th>Their answer</th><th>Expected</th><th></th><th>Time</th></tr>${rw}</table></div>${work}<details style="margin-top:8px"><summary class="mu">Activity log</summary><div class="mu" style="white-space:normal">${log}</div></details>`;
 }
@@ -368,6 +432,7 @@ document.addEventListener('click', async e => {
     else if (act === 'rev') { await A('review', { sid, review: b.dataset.v }); await loadRes(); renderProf(); }
     else if (act === 'unlock') { if (confirm('Let this student continue? Their answers are kept, the departure count restarts, and the current question gets a fresh timer.')) { await A('unlock', { sid }); await loadRes(); renderProf(); toast('Unlocked'); } }
     else if (act === 'restore') { if (confirm('Restore this question? It will count normally again. The restore is written in the activity log.')) { await A('restore', { sid, qi: +b.dataset.qi }); await loadRes(); renderProf(); toast('Restored'); } }
+    else if (act === 'grant') { if (confirm('Give this student another attempt? They can start the exam fresh one more time.')) { await A('grant', { sid }); await loadRes(); renderProf(); toast('Another attempt granted'); } }
     else if (act === 'reset') { if (confirm('Delete this attempt so the student can retake?')) { await A('reset', { sid }); delete IMG[sid]; await loadRes(); renderProf(); } }
     else if (act === 'clear') { if (confirm('Delete ALL attempts and work photos? This cannot be undone. Export to Excel first.')) { const j = await A('clear'); IMG = {}; open.clear(); await loadRes(); renderProf(); alert('Cleared ' + j.n + ' attempt(s).'); } }
   } catch (x) { alert(x.message); }
